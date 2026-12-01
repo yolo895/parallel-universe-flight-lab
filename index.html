@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0a111b">
+  <meta name="description" content="驾驶无人机探索三种隐藏世界：实时射线扫描、随机二维障碍、策略对比与回放。">
+  <title>平行宇宙探索实验台</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230a111b'/%3E%3Cpath d='M32 7 57 32 32 57 7 32Z' fill='none' stroke='%2364dfd3' stroke-width='5'/%3E%3Ccircle cx='32' cy='32' r='7' fill='%2364dfd3'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand"><span class="brand-mark">◈</span><div><strong>平行宇宙探索实验台</strong><small>PARALLEL UNIVERSE / FLIGHT LAB</small></div></div>
+      <div class="top-actions"><span class="status-badge"><i></i> 本地模拟</span><button id="pauseBtn" class="button button-subtle">Ⅱ 暂停飞行</button><button id="exportBtn" class="button button-outline">导出对比图</button></div>
+    </header>
+
+    <main class="workspace">
+      <aside class="left-panel panel">
+        <div class="section-label">场景配置 <span>01 / 03</span></div>
+        <h1>驾驶探索，<br><em>逐步看见未知。</em></h1>
+        <p class="intro">随机障碍构成三个平行世界。它们共享初始视野，但远处的通道、尽头和环绕路径各不相同。</p>
+        <div class="group-heading">隐藏世界 <span>独立进度</span></div>
+        <div class="world-list" id="worldList"></div>
+        <div class="divider"></div>
+        <div class="group-heading">随机地图 <span id="sizeReadout">36 × 26</span></div>
+        <label class="range-row"><span>宽度</span><strong id="widthValue">36</strong><input id="widthInput" type="range" min="28" max="52" step="2" value="36"></label>
+        <label class="range-row"><span>高度</span><strong id="heightValue">26</strong><input id="heightInput" type="range" min="20" max="38" step="2" value="26"></label>
+        <div class="seed-row"><label for="seedInput">随机种子</label><input id="seedInput" type="number" min="1" max="999999" value="24017"></div>
+        <div class="button-pair"><button id="randomBtn" class="button button-subtle">换一个种子</button><button id="generateBtn" class="button button-primary">生成地图</button></div>
+        <div class="divider"></div>
+        <div class="group-heading">探索传感器 <span>实时生效</span></div>
+        <label class="range-row"><span>探测距离</span><strong id="rangeValue">6 格</strong><input id="rangeInput" type="range" min="3" max="9" step="1" value="6"></label>
+        <label class="range-row"><span>射线数量</span><strong id="beamsValue">48 束</strong><input id="beamsInput" type="range" min="16" max="96" step="8" value="48"></label>
+        <label class="range-row"><span>视场角</span><strong id="fovValue">360°</strong><input id="fovInput" type="range" min="90" max="360" step="45" value="360"></label>
+        <label class="range-row"><span>扫描频率</span><strong id="hzValue">5 Hz</strong><input id="hzInput" type="range" min="2" max="10" step="1" value="5"></label>
+        <div class="settings-note">传感器沿朝向发射射线，遇到障碍即停止。窄视场时，飞行方向决定扫描方向。</div>
+      </aside>
+
+      <section class="center-panel panel">
+        <div class="map-header"><div><div class="section-label">实时探索视野 <span id="stepLabel">STEP 000</span></div><h2 id="worldTitle">世界 A · 通道</h2></div><div class="phase-pill" id="phasePill">实时飞行</div></div>
+        <div class="map-wrap"><canvas id="mapCanvas" tabindex="0" aria-label="二维探索地图。使用 WASD 飞行，点击已观测通行处可选择航点。"></canvas><div class="map-corner tl"></div><div class="map-corner tr"></div><div class="map-corner bl"></div><div class="map-corner br"></div><div class="map-overlay"><span>W A S D　飞行</span><span>空格　主动扫描</span><span>点击　选择航点</span></div></div>
+        <div class="map-footer"><div class="legend"><span><i class="legend-free"></i>已知通行</span><span><i class="legend-wall"></i>障碍</span><span><i class="legend-unknown"></i>未知</span><span><i class="legend-frontier"></i>Frontier</span></div><div id="coordReadout">位置 (00.0, 00.0)</div></div>
+        <div class="action-strip"><div class="action-copy" id="actionCopy"><strong>自由驾驶</strong><span>WASD 移动，点击已观测区域可比较策略并自动飞向航点。</span></div><button id="commitBtn" class="button button-primary" disabled>飞向航点</button></div>
+      </section>
+
+      <aside class="right-panel panel">
+        <div class="section-label">决策实验 <span>02 / 03</span></div>
+        <div class="decision-intro" id="decisionIntro">选择一个已知航点后，显示三种策略建议。飞行过程中只使用已观测地图。</div>
+        <div class="strategy-list" id="strategyList"></div>
+        <div class="divider"></div>
+        <div class="section-label">运行指标 <span id="metricsStep">LIVE</span></div>
+        <div class="metrics-grid">
+          <div class="metric"><span>覆盖率</span><strong id="coverageMetric">0%</strong><small>已观测 / 全图</small></div>
+          <div class="metric"><span>航程</span><strong id="distanceMetric">0.0</strong><small>移动格数</small></div>
+          <div class="metric"><span>无效探测</span><strong id="invalidMetric">0</strong><small>无新通行格的扫描</small></div>
+          <div class="metric"><span>决策后悔值</span><strong id="regretMetric">0.0</strong><small>已选航点的效用差</small></div>
+        </div>
+        <div class="metric-explain">后悔值只在选择航点时计算；自由飞行不构成一次策略选择。无效探测只统计实际触发的扫描。</div>
+        <div class="tip-card"><span>飞行提示</span><p>点击地图会暂停移动，方便比较策略。按 WASD 或“继续飞行”即可恢复。回放时无法驾驶。</p></div>
+      </aside>
+    </main>
+
+    <section class="bottom-panel panel">
+      <div class="timeline-title"><div><div class="section-label">探索时间线 <span>03 / 03</span></div><h2>飞行记录与回放</h2></div><div class="timeline-actions"><button id="backBtn" class="icon-button" aria-label="上一帧">‹</button><button id="playBtn" class="button button-subtle">▶ 回放</button><button id="nextBtn" class="icon-button" aria-label="下一帧">›</button><button id="liveBtn" class="button button-subtle">返回实时</button><button id="resetBtn" class="button button-subtle">重置当前世界</button></div></div>
+      <div class="scrubber"><span>000</span><input id="timelineRange" type="range" min="0" max="0" value="0" aria-label="回放进度"><span id="timelineEnd">000</span></div>
+      <div class="event-line" id="eventLine">初始观测已载入。三个隐藏世界具有相同的可见状态。</div>
+    </section>
+    <footer>本地静态实验台 · 连续二维飞行与简化射线扫描 · 不连接飞控</footer>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>
