@@ -12,6 +12,40 @@
   let chosen = null, advice = null, paused = false, replayTimer = null, autopilot = null;
   let lastFrame = 0, lastScanAt = 0, lastScanPos = null, lastUiAt = 0, hits = [];
   const keys = new Set();
+  const stick = $('stick');
+  const knob = stick.querySelector('.knob');
+  const steering = { pointer: null, x: 0, y: 0 };
+  let zoomed = false;
+  let mapDirty = true;
+
+  function releaseStick() {
+    const pointer = steering.pointer;
+    steering.pointer = null;
+    steering.x = 0;
+    steering.y = 0;
+    knob.style.transform = '';
+    delete stick.dataset.held;
+    if (pointer !== null && stick.hasPointerCapture(pointer)) stick.releasePointerCapture(pointer);
+  }
+
+  function stopInput() {
+    keys.clear();
+    releaseStick();
+  }
+
+  function steer(event) {
+    if (event.pointerId !== steering.pointer) return;
+    const bounds = stick.getBoundingClientRect();
+    const travel = (bounds.width - knob.offsetWidth) / 2 - 2;
+    const dx = (event.clientX - bounds.left - bounds.width / 2) / travel;
+    const dy = (event.clientY - bounds.top - bounds.height / 2) / travel;
+    const length = Math.hypot(dx, dy);
+    const scale = Math.max(1, length);
+    steering.x = length < .12 ? 0 : dx / scale;
+    steering.y = length < .12 ? 0 : dy / scale;
+    knob.style.transform = 'translate(' + steering.x * travel + 'px,' + steering.y * travel + 'px)';
+  }
+
   const canvas = $('mapCanvas'), ctx = canvas.getContext('2d');
   let geometry = null;
   const key = (x, y) => y * W + x;
@@ -100,7 +134,7 @@
   function makeState(known) { return { known: known.slice(), pos: { x: START.x + .5, y: START.y + .5 }, heading: 0, distance: 0, invalid: 0, regret: 0, event: '初始观测已载入。三个隐藏世界具有相同的可见状态。' }; }
   function cloneState(s) { return { known: s.known.slice(), pos: { ...s.pos }, heading: s.heading, distance: s.distance, invalid: s.invalid, regret: s.regret, event: s.event }; }
   function resetSimulation() {
-    stopReplay(); truth = generateMaps(); terrain = truth.map(makeTerrain);
+    stopInput(); stopReplay(); truth = generateMaps(); terrain = truth.map(makeTerrain);
     const start = { x: START.x + .5, y: START.y + .5 };
     const initial = observe(truth[0], new Uint8Array(W * H), start).known;
     if (!truth.every(m => observe(m, new Uint8Array(W * H), start).known.every((v, i) => v === initial[i]))) throw Error('Initial observations differ between worlds.');
@@ -204,6 +238,7 @@
     const s = current(), before = s.known;
     const result = observe(truth[active], before, s.pos, s.heading, true);
     s.known = result.known; hits = result.hits;
+    if (chosen !== null) advice = recommendations(s, chosen);
     let newCells = 0, newFree = 0;
     for (let k = 0; k < before.length; k++) if (!before[k] && s.known[k]) { newCells++; if (s.known[k] === 1) newFree++; }
     if (!noPenalty && newFree === 0) s.invalid++;
@@ -244,17 +279,20 @@
       const vx = (keys.has('d') ? 1 : 0) - (keys.has('a') ? 1 : 0), vy = (keys.has('s') ? 1 : 0) - (keys.has('w') ? 1 : 0);
       let traveled = 0;
       if (vx || vy) { const len = Math.hypot(vx, vy); traveled = move(vx / len, vy / len, dt); }
+      else if (steering.pointer !== null) traveled = move(steering.x, steering.y, dt);
       else traveled = driveAutopilot(dt);
+      if (traveled > 0) mapDirty = true;
       if (traveled > 0 && now - lastScanAt >= 1000 / sensor.hz && Math.hypot(current().pos.x - lastScanPos.x, current().pos.y - lastScanPos.y) >= .18) scan();
       if (traveled > 0 && now - lastUiAt > 180) { lastUiAt = now; renderUI(); }
     }
-    drawMap(); requestAnimationFrame(frame);
+    if (mapDirty) drawMap();
+    requestAnimationFrame(frame);
   }
   function choose(k) {
     if (!isLive()) return;
     const s = current(), pd = paths(s.known, s.pos);
     if (s.known[k] !== 1 || pd.dist[k] < 0) return;
-    paused = true; autopilot = null; chosen = k; advice = recommendations(s, k); renderUI();
+    stopInput(); paused = true; autopilot = null; chosen = k; advice = recommendations(s, k); renderUI();
   }
   function commit() {
     if (chosen === null || !advice || !isLive()) return;
@@ -269,18 +307,24 @@
     if (path.length) paused = false; else { paused = true; scan(true); }
     renderUI();
   }
-  function moveCursor(to) { stopReplay(); cursor = clamp(to, 0, worlds[active].history.length - 1); paused = true; autopilot = null; chosen = null; advice = null; renderUI(); }
+  function moveCursor(to) { stopInput(); stopReplay(); cursor = clamp(to, 0, worlds[active].history.length - 1); paused = true; autopilot = null; chosen = null; advice = null; renderUI(); }
   function resetCurrent() {
+    stopInput();
     stopReplay(); const start = { x: START.x + .5, y: START.y + .5 }, known = observe(truth[active], new Uint8Array(W * H), start).known;
     const state = makeState(known); worlds[active] = { state, history: [cloneState(state)] };
     cursor = 0; chosen = null; advice = null; autopilot = null; paused = false; hits = []; lastScanPos = start; renderUI();
   }
   function switchWorld(i) {
+    stopInput();
     stopReplay(); active = i; cursor = worlds[i].history.length - 1; chosen = null; advice = null; autopilot = null; paused = true; hits = []; lastScanPos = { ...current().pos }; renderUI();
   }
   function renderUI() {
     if (!worlds.length) return;
     const s = shown(), total = worlds[active].history.length - 1, live = isLive();
+    mapDirty = true;
+    $('scanBtn').disabled = !live || Boolean(replayTimer);
+    stick.setAttribute('aria-disabled', String(!live || Boolean(replayTimer)));
+    $('mapStats').textContent = '覆盖 ' + coverage(s).toFixed(1) + '%  ·  航程 ' + s.distance.toFixed(1) + ' 格';
     $('worldTitle').textContent = names[active].title;
     $('worldList').innerHTML = names.map((n, i) => `<button class="world-card ${i === active ? 'active' : ''}" data-world="${i}" aria-pressed="${i === active}"><strong>${n.short}</strong><small>${String(worlds[i].history.length - 1).padStart(3, '0')} 帧</small></button>`).join('');
     $('stepLabel').textContent = `STEP ${String(cursor).padStart(3, '0')}`;
@@ -300,7 +344,7 @@
       ['两步前瞻策略', advice?.two, '再计入下一视点的最佳收益']
     ];
     $('strategyList').innerHTML = strategies.map(([name, k, desc], i) => `<div class="strategy-card ${advice ? (k === chosen ? 'selected' : '') : 'muted'}"><div class="strategy-top"><span class="strategy-name">${name}</span><span class="strategy-index">0${i + 1}</span></div><div class="strategy-choice">${advice ? fmtCell(k) : '等待航点选择'}</div><div class="strategy-desc">${desc}</div></div>`).join('');
-    $('actionCopy').innerHTML = !live ? '<strong>回放模式</strong><span>返回实时后可继续驾驶。</span>' : advice ? `<strong>已选航点 ${fmtCell(chosen)}</strong><span>三种策略已计算。点击按钮沿已知路径飞往此处。</span>` : autopilot ? '<strong>自动航行中</strong><span>按 WASD 可随时接管飞行。</span>' : '<strong>自由驾驶</strong><span>WASD 移动，空格扫描；点击已观测通行处选择航点。</span>';
+    $('actionCopy').innerHTML = !live ? '<strong>回放模式</strong><span>返回实时后可继续驾驶。</span>' : advice ? `<strong>已选航点 ${fmtCell(chosen)}</strong><span><a href="#analysis">查看三种策略建议</a>，或沿已知路径飞往此处。</span>` : autopilot ? '<strong>自动航行中</strong><span>移动摇杆或按 WASD 接管。</span>' : '<strong>自由驾驶</strong><span>轻点已观测的通行区域，比较三种策略的航点。</span>';
     $('commitBtn').disabled = !live || !advice;
     $('timelineRange').max = total; $('timelineRange').value = cursor; $('timelineEnd').textContent = String(total).padStart(3, '0');
     $('eventLine').textContent = s.event;
@@ -315,14 +359,22 @@
   function drawMap() {
     if (!worlds.length || !canvas.width) return;
     const r = canvas.getBoundingClientRect(), cw = r.width, ch = r.height;
-    const cell = Math.min((cw - 34) / W, (ch - 34) / H), ox = (cw - W * cell) / 2, oy = (ch - H * cell) / 2;
+    mapDirty = false;
+    const s = shown();
+    const cell = Math.min((cw - 34) / W, (ch - 34) / H) * (zoomed ? 2 : 1);
+    function origin(size, extent, position) {
+      if (extent * cell <= size) return (size - extent * cell) / 2;
+      return clamp(size / 2 - position * cell, size - extent * cell, 0);
+    }
+    const ox = origin(cw, W, s.pos.x);
+    const oy = origin(ch, H, s.pos.y);
     geometry = { cell, ox, oy };
     ctx.clearRect(0, 0, cw, ch);
     ctx.fillStyle = '#0d1b28'; ctx.fillRect(0, 0, cw, ch);
     ctx.fillStyle = '#224247'; ctx.fillRect(ox, oy, W * cell, H * cell);
     ctx.save(); ctx.shadowColor = '#050c14'; ctx.shadowBlur = Math.max(4, cell * .38); ctx.shadowOffsetY = cell * .18;
     ctx.drawImage(terrain[active], ox, oy, W * cell, H * cell); ctx.restore();
-    const s = shown(), pd = paths(s.known, s.pos), fs = new Set(frontiers(s.known, pd));
+    const pd = paths(s.known, s.pos), fs = new Set(frontiers(s.known, pd));
     for (let k = 0; k < W * H; k++) {
       const p = xy(k), x = ox + p.x * cell, y = oy + p.y * cell;
       if (!s.known[k]) { ctx.fillStyle = '#0c1b29'; ctx.fillRect(x, y, cell + .3, cell + .3); ctx.strokeStyle = '#1b2d3d'; ctx.lineWidth = .5; ctx.strokeRect(x + .25, y + .25, cell - .5, cell - .5); }
@@ -331,7 +383,7 @@
     }
     if (isLive() && hits.length) {
       ctx.lineWidth = 1; ctx.strokeStyle = '#69ded04b';
-      for (const p of hits) { ctx.beginPath(); ctx.moveTo(ox + s.pos.x * cell, oy + s.pos.y * cell); ctx.lineTo(ox + p.x * cell, oy + p.y * cell); ctx.stroke(); }
+      for (const p of hits) { ctx.beginPath(); ctx.moveTo(ox + lastScanPos.x * cell, oy + lastScanPos.y * cell); ctx.lineTo(ox + p.x * cell, oy + p.y * cell); ctx.stroke(); }
     }
     if (chosen !== null && isLive() && advice) {
       const route = []; let at = chosen, start = cellOf(s.pos);
@@ -349,7 +401,21 @@
     }
     const cx = ox + s.pos.x * cell, cy = oy + s.pos.y * cell, radius = Math.max(6, cell * .37);
     ctx.save(); ctx.translate(cx, cy); ctx.rotate(s.heading);
-    ctx.shadowColor = '#62ded0'; ctx.shadowBlur = 18;
+    // Four rotors give the aircraft a readable silhouette at both map scales.
+    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = '#baf8ec';
+    ctx.fillStyle = '#15343c';
+    for (const x of [-1, 1]) for (const y of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(x * radius, y * radius);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(x * radius, y * radius, radius * .53, 0, 2 * Math.PI);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.shadowColor = '#62ded0'; ctx.shadowBlur = 6;
     ctx.fillStyle = '#73e9dc'; ctx.beginPath(); ctx.moveTo(radius, 0); ctx.lineTo(-radius * .72, -radius * .64); ctx.lineTo(-radius * .45, 0); ctx.lineTo(-radius * .72, radius * .64); ctx.closePath(); ctx.fill();
     ctx.shadowBlur = 0; ctx.strokeStyle = '#d7fffa'; ctx.lineWidth = 1; ctx.stroke(); ctx.restore();
     ctx.strokeStyle = '#8cf0df88'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(cx, cy, radius * 1.27, 0, Math.PI * 2); ctx.stroke();
@@ -387,6 +453,46 @@
     $('rangeValue').textContent = `${sensor.range} 格`; $('beamsValue').textContent = `${sensor.beams} 束`;
     $('fovValue').textContent = `${sensor.fov}°`; $('hzValue').textContent = `${sensor.hz} Hz`;
   }
+  stick.addEventListener('pointerdown', event => {
+    if (!isLive() || replayTimer || steering.pointer !== null || event.button !== 0) return;
+    event.preventDefault();
+    stick.setPointerCapture(event.pointerId);
+    steering.pointer = event.pointerId;
+    stick.dataset.held = '';
+    keys.clear();
+    paused = false;
+    chosen = null;
+    advice = null;
+    autopilot = null;
+    steer(event);
+    renderUI();
+  });
+  stick.addEventListener('pointermove', steer);
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    stick.addEventListener(type, event => {
+      if (event.pointerId === steering.pointer) { releaseStick(); renderUI(); }
+    });
+  }
+  $('scanBtn').addEventListener('click', () => scan(true));
+  $('zoomBtn').addEventListener('click', () => {
+    zoomed = !zoomed;
+    $('zoomBtn').setAttribute('aria-pressed', String(zoomed));
+    $('zoomBtn').textContent = zoomed ? '查看全图' : '放大地图';
+    drawMap();
+  });
+  const navLinks = Array.from(document.querySelectorAll('.jump-nav a'));
+  function markSection() {
+    const sections = navLinks.map(link => document.querySelector(link.hash));
+    const entered = sections.filter(section => section.getBoundingClientRect().top <= 100);
+    const section = entered.at(-1) || sections[0];
+    for (const link of navLinks) {
+      if (link.hash === '#' + section.id) link.setAttribute('aria-current', 'location');
+      else link.removeAttribute('aria-current');
+    }
+  }
+  window.addEventListener('scroll', markSection, { passive: true });
+  markSection();
+
   canvas.addEventListener('pointerdown', () => canvas.focus());
   canvas.addEventListener('click', e => {
     if (!geometry) return;
@@ -395,7 +501,7 @@
   });
   $('worldList').addEventListener('click', e => { const button = e.target.closest('[data-world]'); if (button) switchWorld(Number(button.dataset.world)); });
   $('commitBtn').addEventListener('click', commit);
-  $('pauseBtn').addEventListener('click', () => { if (!isLive()) return; paused = !paused; if (!paused) { chosen = null; advice = null; } renderUI(); });
+  $('pauseBtn').addEventListener('click', () => { if (!isLive()) return; stopInput(); paused = !paused; if (!paused) { chosen = null; advice = null; } renderUI(); });
   $('exportBtn').addEventListener('click', exportComparison);
   $('resetBtn').addEventListener('click', resetCurrent);
   for (const id of ['widthInput', 'heightInput']) $(id).addEventListener('input', updateReadouts);
@@ -413,6 +519,7 @@
     if (replayTimer) { stopReplay(); renderUI(); return; }
     if (worlds[active].history.length < 2) return;
     paused = true; autopilot = null; chosen = null; advice = null;
+    stopInput();
     if (isLive()) cursor = 0;
     replayTimer = setInterval(() => { if (cursor >= worlds[active].history.length - 1) { stopReplay(); renderUI(); return; } cursor++; renderUI(); }, 180);
     renderUI();
@@ -427,7 +534,16 @@
     keys.add(k); paused = false; autopilot = null; chosen = null; advice = null; renderUI();
   });
   window.addEventListener('keyup', e => keys.delete(e.key.toLowerCase()));
-  window.addEventListener('blur', () => keys.clear());
+  function suspendFlight() {
+    stopInput();
+    stopReplay();
+    paused = true;
+    renderUI();
+  }
+  window.addEventListener('blur', suspendFlight);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) suspendFlight();
+  });
   window.addEventListener('resize', fitCanvas);
   updateReadouts(); resetSimulation(); requestAnimationFrame(frame);
 })();
